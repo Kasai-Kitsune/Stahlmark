@@ -1421,6 +1421,104 @@ nachzehrerImg1.src = 'Nachzehrer-move1.png';
 const nachzehrerImg2 = new Image();
 nachzehrerImg2.src = 'Nachzehrer-move2.png';
 
+// Cache loot cube (alien tech)
+const alienCubeImg = new Image();
+let alienCubeReady = false;
+alienCubeImg.onload = () => { alienCubeReady = true; };
+alienCubeImg.src = 'sprites/alien_tech_cube.png';
+
+// ═══════════════════════════════════════════════════════
+//  ENVIRONMENT TEXTURES
+// ═══════════════════════════════════════════════════════
+// Art is wrapped over the geometry that is already raycast. Each room
+// archetype owns one set:
+//   start + arena → standard industrial (A)
+//   gauntlet      → reinforced industrial (B)
+//   cache         → alien tech (C)
+const TEX_SIZE = 512;                    // render size of every texture
+const TEX_FILES = {
+  wallA:  'walls/wall_a_standard_industrial.png',
+  wallB:  'walls/wall_b_reinforced_industrial.png',
+  wallC:  'walls/wall_c_alien_tech.png',
+  door:   'walls/door_industrial.jpg',
+  floorA: 'floors/floor_a_standard_industrial.png',
+  floorB: 'floors/floor_b_reinforced_industrial.png',
+  floorC: 'floors/floor_c_alien_tech.png'
+};
+
+const TEX_SETS = [
+  { wall: 'wallA', floor: 'floorA' },   // start + arena
+  { wall: 'wallB', floor: 'floorB' },   // gauntlet
+  { wall: 'wallC', floor: 'floorC' }    // cache
+];
+const ROOM_TEX_SET = { start: 0, arena: 0, gauntlet: 1, cache: 2 };
+
+function roomTexSet(type) {
+  const i = ROOM_TEX_SET[type];
+  return TEX_SETS[i === undefined ? 0 : i];
+}
+
+const tex = {};                          // key → { canvas, pixels }
+let texturePending = Object.keys(TEX_FILES).length;
+
+// Room-type raster so every floor/ceiling pixel can find its room quickly.
+const ROOM_GRID_RADIUS = 40;
+const ROOM_GRID_SPAN   = ROOM_GRID_RADIUS * 2 + 1;
+const ROOM_GRID_OX     = ROOM_GRID_RADIUS - CENTER_GX;
+const ROOM_GRID_OY     = ROOM_GRID_RADIUS - CENTER_GY;
+const roomTypeGrid = new Uint8Array(ROOM_GRID_SPAN * ROOM_GRID_SPAN);
+
+function setRoomTexType(gx, gy, type) {
+  const ix = gx - CENTER_GX + ROOM_GRID_RADIUS;
+  const iy = gy - CENTER_GY + ROOM_GRID_RADIUS;
+  if (ix < 0 || iy < 0 || ix >= ROOM_GRID_SPAN || iy >= ROOM_GRID_SPAN) return;
+  roomTypeGrid[iy * ROOM_GRID_SPAN + ix] = ROOM_TEX_SET[type] ?? 0;
+}
+
+// Floor/ceiling texel arrays per set. Rebuilt as textures finish loading.
+let roomFlats = [null, null, null];
+
+function rebuildFlatTextures() {
+  roomFlats = TEX_SETS.map(set => ({
+    floor: tex[set.floor] ? tex[set.floor].pixels : null,
+    ceil:  tex[set.wall]  ? tex[set.wall].pixels  : null
+  }));
+}
+
+function textureSettled() {
+  texturePending--;
+  if (texturePending === 0) console.log('Environment textures ready');
+}
+
+function loadTexture(key, src) {
+  const img = new Image();
+  img.onload = () => {
+    const c = document.createElement('canvas');
+    c.width = c.height = TEX_SIZE;
+    const g = c.getContext('2d');
+    g.imageSmoothingEnabled = true;
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(img, 0, 0, TEX_SIZE, TEX_SIZE);
+    let pixels = null;
+    try {
+      pixels = new Uint32Array(g.getImageData(0, 0, TEX_SIZE, TEX_SIZE).data.buffer);
+    } catch (e) {
+      // Tainted canvas (file://): walls still work, flats fall back to color.
+      console.warn('Cannot read texture pixels for', src);
+    }
+    tex[key] = { canvas: c, pixels };
+    rebuildFlatTextures();
+    textureSettled();
+  };
+  img.onerror = () => {
+    console.warn('Missing texture:', src);
+    textureSettled();
+  };
+  img.src = src;
+}
+
+for (const key in TEX_FILES) loadTexture(key, TEX_FILES[key]);
+
 // Room entry delay
 const ROOM_LOCK_DELAY = 0.35;
 let roomEntryTimer     = 0;
@@ -1487,6 +1585,7 @@ function generateRoomsForRing(ring) {
       spawnedEnemies: false
     };
     roomMap.set(`${gx},${gy}`, room);
+    setRoomTexType(gx, gy, type);
 
     // Carve interior
     const startX = gx * CELL_SIZE;
@@ -1924,6 +2023,171 @@ function castRay(angle) {
 }
 
 // ═══════════════════════════════════════════════════════
+//  TEXTURED SURFACES (walls, doors, floors, ceilings)
+// ═══════════════════════════════════════════════════════
+// Distance shading is a small lookup table so the floor loop needs no
+// per-pixel multiply.
+const SHADE_LEVELS = 32;
+const SHADE_TABLE = new Uint8Array(SHADE_LEVELS * 256);
+for (let l = 0; l < SHADE_LEVELS; l++) {
+  const f = l / (SHADE_LEVELS - 1);
+  for (let v = 0; v < 256; v++) SHADE_TABLE[l * 256 + v] = (v * f + 0.5) | 0;
+}
+
+const CEILING_DIM = 0.55;   // ceilings sit in shadow
+
+// Floor/ceiling buffer: one sample per ray column, upscaled to the canvas.
+// Phones get a half-height buffer to keep the frame budget.
+const FLAT_W = NUM_RAYS;
+const FLAT_H = isMobile ? CH / 2 : CH;
+const FLAT_VSCALE = CH / FLAT_H;
+const flatCanvas = document.createElement('canvas');
+flatCanvas.width  = FLAT_W;
+flatCanvas.height = FLAT_H;
+const flatCtx = flatCanvas.getContext('2d');
+const flatImage = flatCtx.createImageData(FLAT_W, FLAT_H);
+const flatPixels = new Uint32Array(flatImage.data.buffer);
+const flatDirX = new Float32Array(FLAT_W);
+const flatDirY = new Float32Array(FLAT_W);
+const INV_CELL = 1 / CELL_SIZE;
+
+function hexToU32(hex) {
+  const n = parseInt(hex.slice(1), 16);
+  return (0xff000000 | ((n & 0xff) << 16) | (n & 0xff00) | ((n >> 16) & 0xff)) >>> 0;
+}
+
+// Floor and ceiling planes. Each screen row is one distance, so brightness is
+// worked out once per row; every pixel just picks a texel from its room's set.
+function renderFlats(horizY) {
+  for (let i = 0; i < FLAT_W; i++) {
+    const a = P.a - HALF_HFOV + ((i + 0.5) / FLAT_W) * HFOV;
+    flatDirX[i] = Math.cos(a);
+    flatDirY[i] = Math.sin(a);
+  }
+
+  const px = P.x, py = P.y;
+  const mask = TEX_SIZE - 1;
+  const fallback = hexToU32(getRoomBgColor());
+  const span = ROOM_GRID_SPAN;
+
+  for (let y = 0; y < FLAT_H; y++) {
+    const dy = (y + 0.5) * FLAT_VSCALE - horizY;
+    const ady = Math.abs(dy);
+    const row = y * FLAT_W;
+
+    if (ady < 1e-3) {                       // dead on the horizon
+      flatPixels.fill(fallback, row, row + FLAT_W);
+      continue;
+    }
+
+    const dist = HALF_CH / ady;             // same projection as the wall height
+    const isFloor = dy > 0;
+    let bright = SHADE_FLOOR + (1 - SHADE_FLOOR) * Math.max(0, 1 - dist / RAY_DEPTH);
+    if (!isFloor) bright *= CEILING_DIM;
+    const lutOff = Math.min(SHADE_LEVELS - 1, (bright * (SHADE_LEVELS - 1) + 0.5) | 0) * 256;
+
+    for (let i = 0; i < FLAT_W; i++) {
+      const fx = px + flatDirX[i] * dist;
+      const fy = py + flatDirY[i] * dist;
+
+      const ix = (fx * INV_CELL + ROOM_GRID_OX) | 0;
+      const iy = (fy * INV_CELL + ROOM_GRID_OY) | 0;
+      let setId = 0;
+      if (ix >= 0 && iy >= 0 && ix < span && iy < span) setId = roomTypeGrid[iy * span + ix];
+
+      const flat = roomFlats[setId];
+      const src = flat ? (isFloor ? flat.floor : flat.ceil) : null;
+      if (!src) { flatPixels[row + i] = fallback; continue; }
+
+      const tx = Math.floor(fx * TEX_SIZE) & mask;
+      const ty = Math.floor(fy * TEX_SIZE) & mask;
+      const c = src[ty * TEX_SIZE + tx];
+      flatPixels[row + i] = 0xff000000 |
+        (SHADE_TABLE[lutOff + ((c >> 16) & 255)] << 16) |
+        (SHADE_TABLE[lutOff + ((c >> 8) & 255)] << 8) |
+        SHADE_TABLE[lutOff + (c & 255)];
+    }
+  }
+
+  flatCtx.putImageData(flatImage, 0, 0);
+  ctx.imageSmoothingEnabled = true;         // soften the 2× horizontal upscale
+  ctx.drawImage(flatCanvas, 0, 0, CW, CH);
+  ctx.imageSmoothingEnabled = false;
+}
+
+// Room-tinted stroke colours used while textures load, or when an asset fails.
+function legacyWallColor(bright, tileValue, mapX, mapY) {
+  if (tileValue === 2) return '#ff1111';
+  const room = getRoomAtTile(mapX, mapY);
+  if (room && room.type === 'cache') {
+    const c = Math.floor(170 * bright);
+    return `rgb(0,${c},${c})`;
+  }
+  if (room && room.type === 'gauntlet') {
+    const r = Math.floor(221 * bright), g = Math.floor(221 * bright), b = Math.floor(187 * bright);
+    return `rgb(${r},${g},${b})`;
+  }
+  return SHADE_LUT[Math.min(255, (bright * 255) | 0)];
+}
+
+function drawTexturedWalls(horizY) {
+  ctx.imageSmoothingEnabled = false;
+  for (let i = 0; i < NUM_RAYS; i++) {
+    const angle = P.a - HALF_HFOV + (i / NUM_RAYS) * HFOV;
+    const hit = castRay(angle);
+    if (hit.dist > RAY_DEPTH) continue;
+
+    // Let the canvas crop the column: a close wall must not squeeze the art.
+    const wallH = Math.min(CH * 5, CH / hit.dist);
+    const t = Math.max(0, 1 - hit.dist / RAY_DEPTH);
+    let bright = SHADE_FLOOR + (1 - SHADE_FLOOR) * t;
+    if (hit.side === 1) bright *= 0.72;
+
+    // Door tiles use the door art; everything else follows the room archetype.
+    let surface = null;
+    if (hit.tileValue === 2) {
+      surface = tex.door || null;
+    } else {
+      const room = getRoomAtTile(hit.mapX, hit.mapY);
+      surface = tex[roomTexSet(room ? room.type : 'start').wall] || null;
+    }
+
+    const x = i * STRIP_PX;
+    const top = horizY - wallH * 0.5;
+
+    if (!surface) {
+      // Missing art: draw the old wireframe column so the surface stays readable.
+      ctx.strokeStyle = legacyWallColor(bright, hit.tileValue, hit.mapX, hit.mapY);
+      ctx.beginPath();
+      ctx.moveTo(x + 1, top | 0);
+      ctx.lineTo(x + 1, (top + wallH) | 0);
+      ctx.stroke();
+      continue;
+    }
+
+    // Horizontal texel on the wall face.
+    let u = hit.side === 0
+      ? hit.hitY - Math.floor(hit.hitY)
+      : hit.hitX - Math.floor(hit.hitX);
+    if (hit.side === 0 && Math.cos(angle) > 0) u = 1 - u;
+    if (hit.side === 1 && Math.sin(angle) < 0) u = 1 - u;
+    let tx = (u * TEX_SIZE) | 0;
+    if (tx < 0) tx = 0;
+    else if (tx >= TEX_SIZE) tx = TEX_SIZE - 1;
+
+    ctx.drawImage(surface.canvas, tx, 0, 1, TEX_SIZE, x, top, STRIP_PX, wallH);
+
+    const shade = 1 - bright;
+    if (shade > 0.004) {
+      ctx.globalAlpha = shade;
+      ctx.fillStyle = '#000000';
+      ctx.fillRect(x, top, STRIP_PX, wallH);
+      ctx.globalAlpha = 1;
+    }
+  }
+}
+
+// ═══════════════════════════════════════════════════════
 //  RENDER (walls + enemy sprites)
 // ═══════════════════════════════════════════════════════
 function getRoomBgColor() {
@@ -1956,46 +2220,9 @@ function render() {
   ctx.lineWidth = STRIP_PX;
   const horizY = HALF_CH + P.pitch;
 
-  for (let i = 0; i < NUM_RAYS; i++) {
-    const angle = P.a - HALF_HFOV + (i / NUM_RAYS) * HFOV;
-    const { dist, side, tileValue, mapX, mapY } = castRay(angle);
-    if (dist > RAY_DEPTH) continue;
-
-    const wallH  = Math.min(CH * 2, (CH / dist) | 0);
-    const t      = Math.max(0, 1 - dist / RAY_DEPTH);
-    let bright   = SHADE_FLOOR + (1 - SHADE_FLOOR) * t;
-    if (side === 1) bright *= 0.72;
-
-    let strokeHex;
-    if (tileValue === 2) {
-      strokeHex = '#ff1111';
-    } else {
-      const room = getRoomAtTile(mapX, mapY);
-      if (room) {
-        switch (room.type) {
-          case 'cache':
-            strokeHex = `rgb(${0},${Math.floor(170*bright)},${Math.floor(170*bright)})`;
-            break;
-          case 'gauntlet':
-            strokeHex = `rgb(${Math.floor(221*bright)},${Math.floor(221*bright)},${Math.floor(187*bright)})`;
-            break;
-          default:
-            const lum = Math.min(255, (bright * 255) | 0);
-            strokeHex = SHADE_LUT[lum];
-        }
-      } else {
-        const lum = Math.min(255, (bright * 255) | 0);
-        strokeHex = SHADE_LUT[lum];
-      }
-    }
-
-    ctx.strokeStyle = strokeHex;
-    const x = i * STRIP_PX + 1;
-    ctx.beginPath();
-    ctx.moveTo(x, (horizY - wallH * 0.5) | 0);
-    ctx.lineTo(x, (horizY + wallH * 0.5) | 0);
-    ctx.stroke();
-  }
+  if (tex.wallA && tex.floorA) renderFlats(horizY);
+  drawTexturedWalls(horizY);        // falls back to wireframe strokes per column
+  ctx.imageSmoothingEnabled = true;
 
   // Draw tracers
   if (tracers.length > 0) {
@@ -2117,14 +2344,19 @@ function render() {
     ctx.globalAlpha = 1;
   }
 
-  // ── Interactable cubes (violet) ──
+  // ── Interactable cubes (alien tech, violet fallback) ──
   for (const inter of interactables) {
     const sc = worldToScreen(inter.x, inter.y);
     if (Math.abs(sc.diff) > HALF_HFOV + 0.3) continue;
     if (sc.screenX < -50 || sc.screenX > CW + 50) continue;
     const size = sc.spriteHeight * 0.4;  // 1x1 cube, smaller
-    ctx.fillStyle = '#ff00ff';
-    ctx.fillRect(sc.screenX - size/2, sc.screenY + sc.spriteHeight/2 - size/2, size, size);
+    const floorY = sc.screenY + sc.spriteHeight;   // sprite bottom sits on the floor
+    if (alienCubeReady) {
+      ctx.drawImage(alienCubeImg, sc.screenX - size/2, floorY - size, size, size);
+    } else {
+      ctx.fillStyle = '#ff00ff';
+      ctx.fillRect(sc.screenX - size/2, floorY - size/2, size, size);
+    }
   }
 
   // ── Death blood overlay ──
@@ -3836,6 +4068,7 @@ function resetGame() {
 
   roomMap.clear();
   mapTiles.clear();
+  roomTypeGrid.fill(0);
   generateRoomsForRing(0);
   generateRoomsForRing(1);
   maxRingGenerated = 1;
