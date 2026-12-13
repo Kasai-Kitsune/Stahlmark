@@ -33,6 +33,7 @@ A wireframe raycaster FPS. Quake-esque movement on a Wolfenstein-esque-style eng
 - Cache room loot generation with a weighted budget system (ammo, health, armor pickups scaled by rarity/cost)
 - In-game debug menu (room clear + enemy spawning)
 - Weapon switching and ammo system
+- Textured environments: standard industrial walls and floors in start rooms and arenas, reinforced industrial in gauntlets, alien tech in caches. Doors use their own art, and floors and ceilings are textured too.
 
 ---
 
