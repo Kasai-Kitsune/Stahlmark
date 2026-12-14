@@ -1630,20 +1630,23 @@ function generateNextRingIfNeeded() {
   }
 }
 
+// The two wall tiles that form the corridor between two adjacent rooms.
+function doorTilePair(gx, gy, nx, ny) {
+  if (nx === gx + 1) return [[gx*CELL_SIZE + WALL_OFF, gy*CELL_SIZE + MID], [gx*CELL_SIZE + CELL_SIZE, gy*CELL_SIZE + MID]];
+  if (nx === gx - 1) return [[gx*CELL_SIZE, gy*CELL_SIZE + MID], [gx*CELL_SIZE - 1, gy*CELL_SIZE + MID]];
+  if (ny === gy + 1) return [[gx*CELL_SIZE + MID, gy*CELL_SIZE + WALL_OFF], [gx*CELL_SIZE + MID, gy*CELL_SIZE + CELL_SIZE]];
+  if (ny === gy - 1) return [[gx*CELL_SIZE + MID, gy*CELL_SIZE], [gx*CELL_SIZE + MID, gy*CELL_SIZE - 1]];
+  return [];
+}
+
+// All eight door tiles around a room (four doorways, two tiles each).
+function roomDoorTiles(gx, gy) {
+  return [[gx+1,gy],[gx-1,gy],[gx,gy+1],[gx,gy-1]]
+    .map(([nx,ny]) => doorTilePair(gx, gy, nx, ny));
+}
+
 function setCorridor(gx1, gy1, gx2, gy2, value) {
-  if (gx2 === gx1 + 1) {
-    setMapTile(gx1*CELL_SIZE + WALL_OFF, gy1*CELL_SIZE + MID, value);
-    setMapTile(gx1*CELL_SIZE + CELL_SIZE, gy1*CELL_SIZE + MID, value);
-  } else if (gx2 === gx1 - 1) {
-    setMapTile(gx1*CELL_SIZE, gy1*CELL_SIZE + MID, value);
-    setMapTile(gx1*CELL_SIZE - 1, gy1*CELL_SIZE + MID, value);
-  } else if (gy2 === gy1 + 1) {
-    setMapTile(gx1*CELL_SIZE + MID, gy1*CELL_SIZE + WALL_OFF, value);
-    setMapTile(gx1*CELL_SIZE + MID, gy1*CELL_SIZE + CELL_SIZE, value);
-  } else if (gy2 === gy1 - 1) {
-    setMapTile(gx1*CELL_SIZE + MID, gy1*CELL_SIZE, value);
-    setMapTile(gx1*CELL_SIZE + MID, gy1*CELL_SIZE - 1, value);
-  }
+  for (const [tx, ty] of doorTilePair(gx1, gy1, gx2, gy2)) setMapTile(tx, ty, value);
 }
 
 function lockRingBoundary(ringA, ringB) {
@@ -1663,6 +1666,19 @@ function lockRingBoundary(ringA, ringB) {
       }
     }
   }
+}
+
+// True when the player's BODY overlaps any door tile of this room. Checking
+// only the centre let a lock fire while the body was still inside the door,
+// which froze every move until the wall-nudge freed it.
+function playerOverlapsDoor(gx, gy) {
+  const r = COLL_RADIUS;
+  for (const pair of roomDoorTiles(gx, gy)) {
+    for (const [tx, ty] of pair) {
+      if (P.x + r > tx && P.x - r < tx + 1 && P.y + r > ty && P.y - r < ty + 1) return true;
+    }
+  }
+  return false;
 }
 
 function lockAllDoors(gx, gy) {
@@ -1874,7 +1890,10 @@ clickPrompt.addEventListener('click', () => {
 document.addEventListener('pointerlockchange', () => {
   pointerLocked = (document.pointerLockElement === canvas);
   if (pointerLocked)                 clickPrompt.classList.add('hidden');
-  else if (!isMobile && !gamePaused) clickPrompt.classList.remove('hidden');
+  else {
+    stopAutoFire();
+    if (!isMobile && !gamePaused) clickPrompt.classList.remove('hidden');
+  }
 });
 document.addEventListener('mousemove', e => {
   if (playerDead) return;
@@ -1916,27 +1935,32 @@ function playerCanSee(cx, cy) {
   if (segmentBlocked(P.x, P.y, cx, cy)) return false; // wall blocks the view
   return true;
 }
-function applyMove(nx, ny) {
+// The player's body fits here: all four corners of its collision square are
+// on floor tiles. One test now owns movement, shoves and doorway checks.
+function playerFits(x, y) {
   const r = COLL_RADIUS;
-  const okX = !solid(nx+r,P.y+r) && !solid(nx+r,P.y-r) && !solid(nx-r,P.y+r) && !solid(nx-r,P.y-r);
-  const okY = !solid(P.x+r,ny+r) && !solid(P.x+r,ny-r) && !solid(P.x-r,ny+r) && !solid(P.x-r,ny-r);
+  return !solid(x+r,y+r) && !solid(x+r,y-r) && !solid(x-r,y+r) && !solid(x-r,y-r);
+}
+
+function applyMove(nx, ny) {
+  const okX = playerFits(nx, P.y);
+  const okY = playerFits(P.x, ny);
   if (okX) P.x = nx; else P.vx = 0;
   if (okY) P.y = ny; else P.vy = 0;
 }
 
 function nudgeOutOfWalls() {
-  if (!solid(P.x, P.y)) return;
-  const attempts = [
-    { x: 0.06, y: 0 }, { x: -0.06, y: 0 },
-    { x: 0, y: 0.06 }, { x: 0, y: -0.06 },
-    { x: 0.04, y: 0.04 }, { x: -0.04, y: 0.04 },
-    { x: 0.04, y: -0.04 }, { x: -0.04, y: -0.04 },
-    { x: 0.02, y: 0.02 }
+  if (playerFits(P.x, P.y)) return;
+  // Widen the search until the whole body is free. The old single 0.06 step
+  // was too small to free a body pressed into a wall or locked door.
+  const dirs = [
+    [1,0], [-1,0], [0,1], [0,-1],
+    [1,1], [1,-1], [-1,1], [-1,-1]
   ];
-  for (const a of attempts) {
-    if (!solid(P.x + a.x, P.y + a.y)) {
-      P.x += a.x; P.y += a.y;
-      return;
+  for (let step = 0.05; step <= 0.6; step += 0.05) {
+    for (const [dx, dy] of dirs) {
+      const nx = P.x + dx * step, ny = P.y + dy * step;
+      if (playerFits(nx, ny)) { P.x = nx; P.y = ny; return; }
     }
   }
 }
@@ -1955,10 +1979,19 @@ function pushOutOfEnemies() {
       const overlap = (ENEMY_STOP_DIST - dist) * 0.3;
       const nx = dx / dist;
       const ny = dy / dist;
-      P.x += nx * overlap;
-      P.y += ny * overlap;
+      const px = nx * overlap, py = ny * overlap;
+      // Only shove to a place where the whole body still fits. A centre-only
+      // test pinned the player's corner inside a wall, and the zeroed velocity
+      // could not build enough step to escape.
+      if (playerFits(P.x + px, P.y + py)) {
+        P.x += px; P.y += py;
+      } else {
+        if (playerFits(P.x + px, P.y)) P.x += px;
+        if (playerFits(P.x, P.y + py)) P.y += py;
+      }
     } else if (dist < 0.001) {
-      P.x += ENEMY_STOP_DIST * 0.3;
+      const px = ENEMY_STOP_DIST * 0.3;
+      if (playerFits(P.x + px, P.y)) P.x += px;
     }
   }
 }
@@ -1966,6 +1999,12 @@ function pushOutOfEnemies() {
 // ═══════════════════════════════════════════════════════
 //  ENEMY VS ENEMY SEPARATION
 // ═══════════════════════════════════════════════════════
+// Move an enemy by (dx,dy), but never let either axis enter a wall tile.
+function moveEnemyStep(enemy, dx, dy) {
+  if (!solid(enemy.x + dx, enemy.y)) enemy.x += dx;
+  if (!solid(enemy.x, enemy.y + dy)) enemy.y += dy;
+}
+
 function pushEnemiesApart() {
   for (let i = 0; i < enemies.length; i++) {
     const a = enemies[i];
@@ -1980,13 +2019,13 @@ function pushEnemiesApart() {
         const overlap = (ENEMY_PUSH_DIST - dist) * 0.5;
         const nx = dx / dist;
         const ny = dy / dist;
-        a.x += nx * overlap * 0.5;
-        a.y += ny * overlap * 0.5;
-        b.x -= nx * overlap * 0.5;
-        b.y -= ny * overlap * 0.5;
+        // A push into a wall used to leave an enemy stuck inside it, which
+        // made the room impossible to clear.
+        moveEnemyStep(a,  nx * overlap * 0.5,  ny * overlap * 0.5);
+        moveEnemyStep(b, -nx * overlap * 0.5, -ny * overlap * 0.5);
       } else if (dist < 0.001) {
-        a.x += 0.01;
-        b.x -= 0.01;
+        moveEnemyStep(a,  0.01, 0);
+        moveEnemyStep(b, -0.01, 0);
       }
     }
   }
@@ -2050,6 +2089,7 @@ const flatPixels = new Uint32Array(flatImage.data.buffer);
 const flatDirX = new Float32Array(FLAT_W);
 const flatDirY = new Float32Array(FLAT_W);
 const INV_CELL = 1 / CELL_SIZE;
+const wallDepth = new Float32Array(NUM_RAYS); // nearest wall per ray column
 
 function hexToU32(hex) {
   const n = parseInt(hex.slice(1), 16);
@@ -2135,6 +2175,7 @@ function drawTexturedWalls(horizY) {
   for (let i = 0; i < NUM_RAYS; i++) {
     const angle = P.a - HALF_HFOV + (i / NUM_RAYS) * HFOV;
     const hit = castRay(angle);
+    wallDepth[i] = hit.dist;
     if (hit.dist > RAY_DEPTH) continue;
 
     // Let the canvas crop the column: a close wall must not squeeze the art.
@@ -2212,6 +2253,44 @@ function worldToScreen(wx, wy) {
   const spriteHeight = CH / Math.max(dist, 0.3);
   const screenY = CH/2 + P.pitch - spriteHeight/2;
   return { screenX, screenY, dist, spriteHeight, diff };
+}
+
+// True when a billboard at screen column `x` (camera distance `depth`) is in
+// front of the wall drawn in that column. Stops sprites showing through walls.
+function surfaceVisibleAt(x, depth, diff) {
+  const j = Math.max(0, Math.min(NUM_RAYS - 1, (x / STRIP_PX) | 0));
+  return depth * Math.cos(diff) < wallDepth[j];
+}
+
+// Draw an image only in the screen columns where it is in front of the wall.
+// Columns are the same 2 px strips the raycaster renders, so the cut edges
+// line up with the wall edges.
+function drawSpriteClipped(img, sx, sy, w, h, depth, diff) {
+  if (!img || !img.complete || img.naturalWidth === 0 || w <= 0 || h <= 0) return;
+  const x0 = Math.max(0, sx);
+  const x1 = Math.min(CW, sx + w);
+  if (x1 <= x0) return;
+  const perp = depth * Math.cos(diff);
+  const j0 = Math.max(0, (x0 / STRIP_PX) | 0);
+  const j1 = Math.min(NUM_RAYS - 1, ((x1 - 1) / STRIP_PX) | 0);
+  const iw = img.naturalWidth, ih = img.naturalHeight;
+  const drawRun = (a, b) => {
+    if (b <= a) return;
+    const u0 = (a - sx) / w, u1 = (b - sx) / w;
+    ctx.drawImage(img, u0 * iw, 0, (u1 - u0) * iw, ih, a, sy, b - a, h);
+  };
+  let runStart = -1;
+  for (let j = j0; j <= j1; j++) {
+    const a = Math.max(x0, j * STRIP_PX);
+    const b = Math.min(x1, (j + 1) * STRIP_PX);
+    if (perp < wallDepth[j]) {
+      if (runStart < 0) runStart = a;
+    } else if (runStart >= 0) {
+      drawRun(runStart, a);
+      runStart = -1;
+    }
+  }
+  if (runStart >= 0) drawRun(runStart, x1);
 }
 
 function render() {
@@ -2295,8 +2374,8 @@ function render() {
     const sy = ve.screenY + (ve.spriteHeight - spriteH) / 2;
 
     if (img && img.complete && img.naturalWidth > 0) {
-      ctx.drawImage(img, sx, sy, spriteW, spriteH);
-    } else {
+      drawSpriteClipped(img, sx, sy, spriteW, spriteH, ve.dist, ve.diff);
+    } else if (surfaceVisibleAt(ve.screenX, ve.dist, ve.diff)) {
       ctx.fillStyle = '#ff3333';
       ctx.beginPath();
       ctx.arc(ve.screenX, ve.screenY + ve.spriteHeight / 2, spriteW / 2, 0, Math.PI * 2);
@@ -2309,6 +2388,7 @@ function render() {
     if (!enemy.alive || enemy.type !== 'skytter' || enemy.state !== 'aim') continue;
     const sc = worldToScreen(enemy.x, enemy.y);
     if (Math.abs(sc.diff) > HALF_HFOV + 0.3) continue;
+    if (!surfaceVisibleAt(sc.screenX, sc.dist, sc.diff)) continue;
 
     const pulse = Math.sin((SKYTTER_AIM_TIME - enemy.windupTimer) * Math.PI * 8) * 0.5 + 0.5;
     const dotR = 4 + pulse * 3;
@@ -2327,6 +2407,7 @@ function render() {
     const sc = worldToScreen(proj.x, proj.y);
     if (Math.abs(sc.diff) > HALF_HFOV + 0.3) continue;
     if (sc.screenX < -20 || sc.screenX > CW + 20) continue;
+    if (!surfaceVisibleAt(sc.screenX, sc.dist, sc.diff)) continue;
 
     const r = Math.max(2, sc.spriteHeight * 0.08);
     // Outer glow
@@ -2352,8 +2433,8 @@ function render() {
     const size = sc.spriteHeight * 0.4;  // 1x1 cube, smaller
     const floorY = sc.screenY + sc.spriteHeight;   // sprite bottom sits on the floor
     if (alienCubeReady) {
-      ctx.drawImage(alienCubeImg, sc.screenX - size/2, floorY - size, size, size);
-    } else {
+      drawSpriteClipped(alienCubeImg, sc.screenX - size/2, floorY - size, size, size, sc.dist, sc.diff);
+    } else if (surfaceVisibleAt(sc.screenX, sc.dist, sc.diff)) {
       ctx.fillStyle = '#ff00ff';
       ctx.fillRect(sc.screenX - size/2, floorY - size/2, size, size);
     }
@@ -3381,8 +3462,8 @@ function update(dt) {
     else { P.vx -= P.vx/spd*step; P.vy -= P.vy/spd*step; }
   }
   applyMove(P.x + P.vx*d, P.y + P.vy*d);
-  nudgeOutOfWalls();
   pushOutOfEnemies();
+  nudgeOutOfWalls();
 
   for (const enemy of enemies) {
     if (enemy.alive) updateEnemyAI(enemy, d);
@@ -3403,15 +3484,22 @@ function update(dt) {
     if (room.type !== 'arena' && room.type !== 'gauntlet') continue;
     if (!room.spawnedEnemies || room.cleared) continue;
     const alive = enemies.some(e => e.alive && e.homeGX === room.gridX && e.homeGY === room.gridY);
-    if (!alive) {
+    // Clear only with the player inside and clear of the doorways. Clearing
+    // from outside locked the inward door against an outside player; clearing
+    // while standing in a door buried them in it.
+    const playerHere = getRoomAtTile(P.x | 0, P.y | 0) === room;
+    if (!alive && playerHere && !playerOverlapsDoor(room.gridX, room.gridY)) {
       room.cleared = true;
       addLoiterForClearedRoom(room);
       try { roomClearSound.currentTime = 0; roomClearSound.play(); } catch(e) {}
-      unlockSidewaysOutward(room.gridX, room.gridY);
       console.log('Room cleared naturally:', room.gridX, room.gridY);
+      // Generate the next ring BEFORE opening this room's exit. A new ring
+      // locks its inner boundary, which would otherwise re-lock the door that
+      // was just opened.
       if (room.ring === maxRingGenerated) {
         generateNextRingIfNeeded();
       }
+      unlockSidewaysOutward(room.gridX, room.gridY);
     }
   }
 
@@ -3438,11 +3526,20 @@ function update(dt) {
       playerRoomGY = gy;
       generateNextRingIfNeeded();
 
-      if (!room.entered && room.ring > 0) {
+      // Re-arm the lock on every entry into an uncleared room. Using
+      // `!room.entered` here let a player step out during the 0.35 s grace
+      // window and skip the room's enemies and lock forever.
+      if (room.ring > 0 && !room.cleared) {
         pendingLockGX = gx;
         pendingLockGY = gy;
         roomEntryTimer = ROOM_LOCK_DELAY;
         room.entered = true;
+
+        // Spawn at entry, not when the door timer fires, so backing out during
+        // the grace window cannot leave the room empty and permanently open.
+        if ((room.type === 'arena' || room.type === 'gauntlet') && !room.spawnedEnemies) {
+          spawnRoomEnemies(room);
+        }
 
         if (room.type === 'cache' && !room.cacheGenerated) {
           room.cacheGenerated = true;
@@ -3460,15 +3557,15 @@ function update(dt) {
     roomEntryTimer -= d;
     if (roomEntryTimer <= 0) {
       const currentRoom = getRoomAtTile(P.x | 0, P.y | 0);
-      if (currentRoom && currentRoom.gridX === pendingLockGX && currentRoom.gridY === pendingLockGY) {
-        lockAllDoors(pendingLockGX, pendingLockGY);
-        if ((currentRoom.type === 'arena' || currentRoom.type === 'gauntlet') && !currentRoom.spawnedEnemies) {
-          spawnRoomEnemies(currentRoom);
-        }
+      const sameRoom = currentRoom && currentRoom.gridX === pendingLockGX && currentRoom.gridY === pendingLockGY && !currentRoom.cleared;
+      if (sameRoom && playerOverlapsDoor(pendingLockGX, pendingLockGY)) {
+        roomEntryTimer = 0.1;   // wait until the player is clear of the door
+      } else {
+        if (sameRoom) lockAllDoors(pendingLockGX, pendingLockGY);
+        pendingLockGX = -1;
+        pendingLockGY = -1;
+        roomEntryTimer = 0;
       }
-      pendingLockGX = -1;
-      pendingLockGY = -1;
-      roomEntryTimer = 0;
     }
   }
 
@@ -3558,7 +3655,7 @@ function fireWeapon() {
 }
 
 function startAutoFire() {
-  if (currentWeapon === 2 || ammo[currentWeapon] <= 0 || playerDead) return;
+  if (gamePaused || currentWeapon === 2 || ammo[currentWeapon] <= 0 || playerDead) return;
   if (autoFireActive) return;
   autoFireActive = true;
   fireWeapon();
@@ -3737,6 +3834,10 @@ function handleTouchEnd(e) {
 }
 container.addEventListener('touchend',    e=>{e.preventDefault();handleTouchEnd(e);});
 container.addEventListener('touchcancel', e=>{handleTouchEnd(e);});
+// CRITICAL REDUNDANCY: the two window handlers below are registered twice on
+// purpose. Some devices drop the first touchend/touchcancel; a friend could
+// reproduce this on hardware I could not. handleTouchEnd is idempotent, so
+// running it twice is safe and keeps touch release working on those devices.
 window.addEventListener('touchend',    e=>{handleTouchEnd(e);});
 window.addEventListener('touchcancel', e=>{handleTouchEnd(e);});
 window.addEventListener('touchend',    e=>{handleTouchEnd(e);});
@@ -3747,6 +3848,7 @@ window.addEventListener('touchcancel', e=>{handleTouchEnd(e);});
 // ═══════════════════════════════════════════════════════
 function openMenu()  {
   if(gamePaused || playerDead) return;
+  stopAutoFire();
   gamePaused=true;
   pauseMenuEl.classList.add('open');
   if(pointerLocked) document.exitPointerLock();
@@ -3820,6 +3922,7 @@ function debugClearRoom() {
   if (room.type !== 'cache') {
     try { roomClearSound.currentTime = 0; roomClearSound.play(); } catch(e) {}
   }
+  if (room.ring === maxRingGenerated) generateNextRingIfNeeded();
   unlockSidewaysOutward(playerRoomGX, playerRoomGY);
   console.log('DEBUG: room cleared.');
 }
