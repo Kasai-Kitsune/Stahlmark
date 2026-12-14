@@ -2,8 +2,8 @@
 
 A raycasting FPS. Quake-esque movement on a Wolfenstein-esque engine. Arcade-style scoring and procedurally generated ring-based rooms.
 
-> **Status: 2.0 Beta!!**
-> Core loop is playable, has a semblance of balance. Four enemy types are implemented, along with room-specific environment textures and loot generation. Expect some bugs (although it's gotten a lot better since alpha). Still (slowly) working on more content.
+**Status: 2.0 Beta!!**
+Core loop is playable, has a semblance of balance. Four enemy types are implemented, along with room-specific environment textures and loot generation. Expect some bugs (although it's gotten a lot better since alpha). Still (slowly) working on more content.
 
 [**Play STAHLMARK**](https://kasai-kitsune.github.io/Stahlmark/)
 
