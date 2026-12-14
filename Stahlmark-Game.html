@@ -478,15 +478,15 @@
   <div id="look-zone"></div>
   <div id="weapon-boxes">
     <div class="weapon-box selected" data-weapon="0" title="Pistol (1)">
-      <img src="Nåde-asset.webp" alt="Pistol" draggable="false">
+      <img src="sprites/Nåde-asset.webp" alt="Pistol" draggable="false">
       <span class="ammo-count">15</span>
     </div>
     <div class="weapon-box" data-weapon="1" title="AR (2)">
-      <img src="Gungnir-asset.webp" alt="AR" draggable="false">
+      <img src="sprites/Gungnir-asset.webp" alt="AR" draggable="false">
       <span class="ammo-count">30</span>
     </div>
     <div class="weapon-box" data-weapon="2" title="Sniper (3)">
-      <img src="Klarhet-asset.webp" alt="Sniper" draggable="false">
+      <img src="sprites/Klarhet-asset.webp" alt="Sniper" draggable="false">
       <span class="ammo-count">7</span>
     </div>
   </div>
@@ -527,30 +527,30 @@ function initAudioIfNeeded() {
 }
 
 // External weapon sounds
-const pistolShotSound = new Audio('10mm_shot.opus');
-const sniperShotSound = new Audio('sniper_shot.opus');
-const boltActionSound = new Audio('bolt_action.opus');
+const pistolShotSound = new Audio('audio/10mm_shot.opus');
+const sniperShotSound = new Audio('audio/sniper_shot.opus');
+const boltActionSound = new Audio('audio/bolt_action.opus');
 pistolShotSound.preload = 'auto';
 sniperShotSound.preload = 'auto';
 boltActionSound.preload = 'auto';
 
-const roomClearSound = new Audio('Room_Clear.opus');
+const roomClearSound = new Audio('audio/Room_Clear.opus');
 roomClearSound.preload = 'auto';
 
-const bulwarkDeathSound = new Audio('Bulwark-death.opus');
-const bulwarkAggressiveSound = new Audio('Bulwark-aggressive.opus');
-const skytterShotSound = new Audio('Skytter-shot.opus');
+const bulwarkDeathSound = new Audio('audio/Bulwark-death.opus');
+const bulwarkAggressiveSound = new Audio('audio/Bulwark-aggressive.opus');
+const skytterShotSound = new Audio('audio/Skytter-shot.opus');
 bulwarkDeathSound.preload = 'auto';
 bulwarkAggressiveSound.preload = 'auto';
 skytterShotSound.preload = 'auto';
 
-const nachzehrerBiteSound = new Audio('Nachzehrer-bite.opus');
-const nachzehrerDeathSound = new Audio('Nachzehrer-death.opus');
+const nachzehrerBiteSound = new Audio('audio/Nachzehrer-bite.opus');
+const nachzehrerDeathSound = new Audio('audio/Nachzehrer-death.opus');
 nachzehrerBiteSound.preload = 'auto';
 nachzehrerDeathSound.preload = 'auto';
 
 // Background soundtrack
-const ostSound = new Audio('Stahlmark-ost.opus');
+const ostSound = new Audio('audio/Stahlmark-ost.opus');
 ostSound.loop = true;
 ostSound.volume = 0.2;
 ostSound.preload = 'auto';
@@ -1399,27 +1399,27 @@ let popupMessages = [];
 
 // Enemy sprite images
 const krabbeImg = new Image();
-krabbeImg.src = 'Krabbe-asset.png';
+krabbeImg.src = 'sprites/Krabbe-asset.png';
 const krabbeImg2 = new Image();
-krabbeImg2.src = 'Krabbe-Move1.png';
+krabbeImg2.src = 'sprites/Krabbe-Move1.png';
 
 // Bulwark sprite
 const bulwarkImg = new Image();
-bulwarkImg.src = 'Bulwark-asset.png';
+bulwarkImg.src = 'sprites/Bulwark-asset.png';
 
 // Skytter sprite
 const skytterImg = new Image();
-skytterImg.src = 'Skytter-asset.png';
+skytterImg.src = 'sprites/Skytter-asset.png';
 const skytterImg2 = new Image();
-skytterImg2.src = 'Skytter-Move1.png';
+skytterImg2.src = 'sprites/Skytter-Move1.png';
 
 // Nachzehrer sprite
 const nachzehrerImg = new Image();
-nachzehrerImg.src = 'Nachzehrer-Sprite.png';
+nachzehrerImg.src = 'sprites/Nachzehrer-Sprite.png';
 const nachzehrerImg1 = new Image();
-nachzehrerImg1.src = 'Nachzehrer-move1.png';
+nachzehrerImg1.src = 'sprites/Nachzehrer-move1.png';
 const nachzehrerImg2 = new Image();
-nachzehrerImg2.src = 'Nachzehrer-move2.png';
+nachzehrerImg2.src = 'sprites/Nachzehrer-move2.png';
 
 // Cache loot cube (alien tech)
 const alienCubeImg = new Image();
